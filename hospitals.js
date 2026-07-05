@@ -1,103 +1,85 @@
-requireAuth();
-renderSidebar('hospitals');
+const express = require('express');
+const router = express.Router();
+const pool = require('../config/db');
+const verifyToken = require('../middleware/auth');
 
-let hospitalsCache = [];
+router.use(verifyToken);
 
-async function loadHospitals() {
+// GET /api/hospitals ?search=
+router.get('/', async (req, res) => {
   try {
-    const search = document.getElementById('searchInput').value.trim();
-    const params = new URLSearchParams();
-    if (search) params.set('search', search);
-    const { data } = await apiFetch(`/hospitals?${params.toString()}`);
-    hospitalsCache = data;
-    renderHospitalTable(data);
-  } catch (err) {
-    showToast(err.message, 'error');
-  }
-}
-
-function renderHospitalTable(hospitals) {
-  const tbody = document.getElementById('hospitalTableBody');
-  if (hospitals.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--ink-soft);padding:30px;">No hospitals found.</td></tr>`;
-    return;
-  }
-  tbody.innerHTML = hospitals.map(h => `
-    <tr>
-      <td class="mono">#${h.Hospital_ID}</td>
-      <td>${escapeHtml(h.Hospital_Name)}</td>
-      <td>${escapeHtml(h.Address)}</td>
-      <td class="mono">${escapeHtml(h.Contact_Number)}</td>
-      <td>${escapeHtml(h.Email || '—')}</td>
-      <td class="actions-cell">
-        <button class="btn btn-secondary btn-sm" onclick="editHospital(${h.Hospital_ID})">Edit</button>
-        <button class="btn btn-danger btn-sm" onclick="deleteHospital(${h.Hospital_ID})">Delete</button>
-      </td>
-    </tr>
-  `).join('');
-}
-
-document.getElementById('searchInput').addEventListener('input', () => {
-  clearTimeout(window._hospitalDebounce);
-  window._hospitalDebounce = setTimeout(loadHospitals, 300);
-});
-
-function openHospitalModal() {
-  document.getElementById('hospitalModalTitle').textContent = 'Add hospital';
-  document.getElementById('hospitalForm').reset();
-  document.getElementById('hospitalId').value = '';
-  document.getElementById('hospitalModal').classList.add('open');
-}
-
-function closeHospitalModal() {
-  document.getElementById('hospitalModal').classList.remove('open');
-}
-
-function editHospital(id) {
-  const h = hospitalsCache.find(x => x.Hospital_ID === id);
-  if (!h) return;
-  document.getElementById('hospitalModalTitle').textContent = 'Edit hospital';
-  document.getElementById('hospitalId').value = h.Hospital_ID;
-  document.getElementById('hospitalName').value = h.Hospital_Name;
-  document.getElementById('hospitalAddress').value = h.Address;
-  document.getElementById('hospitalContact').value = h.Contact_Number;
-  document.getElementById('hospitalEmail').value = h.Email || '';
-  document.getElementById('hospitalModal').classList.add('open');
-}
-
-document.getElementById('hospitalForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const id = document.getElementById('hospitalId').value;
-  const payload = {
-    hospitalName: document.getElementById('hospitalName').value.trim(),
-    address: document.getElementById('hospitalAddress').value.trim(),
-    contactNumber: document.getElementById('hospitalContact').value.trim(),
-    email: document.getElementById('hospitalEmail').value.trim()
-  };
-  try {
-    if (id) {
-      await apiFetch(`/hospitals/${id}`, { method: 'PUT', body: JSON.stringify(payload) });
-      showToast('Hospital updated.', 'success');
-    } else {
-      await apiFetch('/hospitals', { method: 'POST', body: JSON.stringify(payload) });
-      showToast('Hospital added.', 'success');
+    const { search } = req.query;
+    let sql = 'SELECT * FROM Hospital WHERE 1=1';
+    const params = [];
+    if (search) {
+      sql += ' AND Hospital_Name LIKE ?';
+      params.push(`%${search}%`);
     }
-    closeHospitalModal();
-    loadHospitals();
+    sql += ' ORDER BY Hospital_ID DESC';
+    const [rows] = await pool.query(sql, params);
+    res.json({ success: true, data: rows });
   } catch (err) {
-    showToast(err.message, 'error');
+    console.error(err);
+    res.status(500).json({ success: false, message: 'Failed to fetch hospitals.' });
   }
 });
 
-async function deleteHospital(id) {
-  if (!confirm('Delete this hospital? This also removes its request history.')) return;
+// GET /api/hospitals/:id
+router.get('/:id', async (req, res) => {
   try {
-    await apiFetch(`/hospitals/${id}`, { method: 'DELETE' });
-    showToast('Hospital deleted.', 'success');
-    loadHospitals();
+    const [rows] = await pool.query('SELECT * FROM Hospital WHERE Hospital_ID = ?', [req.params.id]);
+    if (rows.length === 0) return res.status(404).json({ success: false, message: 'Hospital not found.' });
+    res.json({ success: true, data: rows[0] });
   } catch (err) {
-    showToast(err.message, 'error');
+    console.error(err);
+    res.status(500).json({ success: false, message: 'Failed to fetch hospital.' });
   }
-}
+});
 
-loadHospitals();
+// POST /api/hospitals
+router.post('/', async (req, res) => {
+  try {
+    const { hospitalName, address, contactNumber, email } = req.body;
+    if (!hospitalName || !address || !contactNumber) {
+      return res.status(400).json({ success: false, message: 'Missing required fields.' });
+    }
+    const [result] = await pool.query(
+      'INSERT INTO Hospital (Hospital_Name, Address, Contact_Number, Email) VALUES (?, ?, ?, ?)',
+      [hospitalName, address, contactNumber, email || null]
+    );
+    res.status(201).json({ success: true, message: 'Hospital added successfully.', hospitalId: result.insertId });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: 'Failed to add hospital.' });
+  }
+});
+
+// PUT /api/hospitals/:id
+router.put('/:id', async (req, res) => {
+  try {
+    const { hospitalName, address, contactNumber, email } = req.body;
+    const [result] = await pool.query(
+      'UPDATE Hospital SET Hospital_Name=?, Address=?, Contact_Number=?, Email=? WHERE Hospital_ID=?',
+      [hospitalName, address, contactNumber, email || null, req.params.id]
+    );
+    if (result.affectedRows === 0) return res.status(404).json({ success: false, message: 'Hospital not found.' });
+    res.json({ success: true, message: 'Hospital updated successfully.' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: 'Failed to update hospital.' });
+  }
+});
+
+// DELETE /api/hospitals/:id
+router.delete('/:id', async (req, res) => {
+  try {
+    const [result] = await pool.query('DELETE FROM Hospital WHERE Hospital_ID = ?', [req.params.id]);
+    if (result.affectedRows === 0) return res.status(404).json({ success: false, message: 'Hospital not found.' });
+    res.json({ success: true, message: 'Hospital deleted successfully.' });
+  } catch (err) {
+    console.error(err);
+    res.status(500).json({ success: false, message: 'Failed to delete hospital.' });
+  }
+});
+
+module.exports = router;
